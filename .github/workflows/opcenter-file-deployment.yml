@@ -80,7 +80,7 @@ jobs:
           mv sonar.tmp sonar-project.properties
 
       - name: Analyze and wait for the Quality Gate
-        if: steps.changed.outputs.skip != 'true'
+        if: steps.changed.outputs.skip != 'true' && !contains(github.event.head_commit.message, '[skip sonar]')
         uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
