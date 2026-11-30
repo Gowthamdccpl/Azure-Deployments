@@ -43,7 +43,44 @@ jobs:
             fi
           done
 
+      - name: Limit analysis to changed files
+        id: changed
+        shell: bash
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
+          # First push / force push: the old commit is unknown, so scan everything.
+          if [[ "$BEFORE_SHA" =~ ^0+$ ]] || ! git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+            echo "No usable base commit, scanning the full project."
+            exit 0
+          fi
+
+          mapfile -t files < <(
+            git -c core.quotepath=false diff --name-only --diff-filter=ACMR "$BEFORE_SHA" "$AFTER_SHA" -- opcenter-files \
+              | grep -viE '\.(sql|htm|html|mdb)$' \
+              | grep -vi '/OnlineHelpOutput/' || true
+          )
+
+          if [[ ${#files[@]} -eq 0 ]]; then
+            echo "No analyzable files changed, skipping the scan."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          printf 'Analyzing %s changed file(s):\n' "${#files[@]}"
+          printf '  %s\n' "${files[@]}"
+
+          inclusions=$(IFS=,; echo "${files[*]}")
+          grep -v '^sonar.inclusions=' sonar-project.properties > sonar.tmp || true
+          echo "sonar.inclusions=${inclusions}" >> sonar.tmp
+          mv sonar.tmp sonar-project.properties
+
       - name: Analyze and wait for the Quality Gate
+        if: steps.changed.outputs.skip != 'true'
         uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
@@ -69,6 +106,7 @@ jobs:
       AZURE_FILE_SHARE: ${{ vars.OPCENTER_FILES_AZURE_FILE_SHARE }}
       AZURE_STORAGE_ACCOUNT_KEY: ${{ secrets.OPCENTER_FILES_AZURE_STORAGE_ACCOUNT_KEY }}
       AWS_REGION: ${{ vars.OPCENTER_FILES_AWS_REGION }}
+      AWS_ROLE_ARN: ${{ vars.OPCENTER_FILES_AWS_ROLE_ARN }}
       AWS_BACKUP_BUCKET: ${{ vars.OPCENTER_FILES_AWS_BACKUP_BUCKET }}
       AWS_BACKUP_PREFIX: opcenter-backups
 
@@ -82,7 +120,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for name in AZURE_STORAGE_ACCOUNT AZURE_FILE_SHARE AZURE_STORAGE_ACCOUNT_KEY AWS_REGION AWS_BACKUP_BUCKET; do
+          for name in AZURE_STORAGE_ACCOUNT AZURE_FILE_SHARE AZURE_STORAGE_ACCOUNT_KEY AWS_REGION AWS_ROLE_ARN AWS_BACKUP_BUCKET; do
             if [[ -z "${!name:-}" ]]; then
               echo "Required file deployment configuration is missing: $name" >&2
               exit 1
@@ -92,15 +130,9 @@ jobs:
       - name: Configure AWS credentials with this workflow's OIDC role
         uses: aws-actions/configure-aws-credentials@e3dd6a429d7300a6a4c196c26e071d42e0343502 # v4.2.1
         with:
-          role-to-assume: ${{ vars.OPCENTER_FILES_AWS_ROLE_ARN }}
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
           role-session-name: opcenter-files-${{ github.run_id }}
-
-      - name: Set up Azure CLI
-        shell: bash
-        run: |
-          set -euo pipefail
-          curl -sL https://aka.ms/InstallAzureCLIDeb | sudo bash
 
       - name: Deploy changed files
         shell: bash
@@ -111,7 +143,3 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/opcenter_file_deploy.py
 
-
-
-        # done some changes
-        
