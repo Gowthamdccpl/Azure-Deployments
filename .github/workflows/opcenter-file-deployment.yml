@@ -44,7 +44,7 @@ jobs:
           done
 
       - name: Analyze and wait for the Quality Gate
-        uses: SonarSource/sonarqube-scan-action@70bad23 # v8.5.1
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         with:
@@ -110,3 +110,8 @@ jobs:
           PUSH_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/opcenter_file_deploy.py
+
+
+
+        # done some changes
+        
