@@ -19,7 +19,7 @@ jobs:
   sonar-analysis:
     name: SonarQube Cloud analysis and Quality Gate
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     permissions:
       contents: read
     env:
@@ -97,7 +97,7 @@ jobs:
     needs: sonar-analysis
     if: needs.sonar-analysis.result == 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     permissions:
       contents: read
       id-token: write
