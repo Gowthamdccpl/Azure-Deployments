@@ -11,6 +11,8 @@ on:
         options: [deploy, redeploy, destroy]
   push:
     branches: [master]
+    paths-ignore:
+      - opcenter-files/**
 
 concurrency:
   group: terraform-helm-main-azure

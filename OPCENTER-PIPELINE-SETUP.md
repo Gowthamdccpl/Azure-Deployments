@@ -1,18 +1,15 @@
 # Opcenter file deployment setup
 
-This workflow is independent of `.github/workflows/deploy-helm-charts.yml`. It runs only for pushes to `master` whose changed paths match `opcenter-files/**`. Both workflows can start for such a push, because the existing infrastructure workflow accepts every push to `master`; they use separate permissions, auth configuration, environment values, and concurrency groups.
+This workflow runs only for pushes to `master` whose changed paths match `opcenter-files/**`. The infrastructure workflow ignores pushes containing only changes under `opcenter-files/**`, so those file deployments do not trigger Terraform or Helm.
 
-For pushes that change `opcenter-files/**`, the deployment workflow runs CodeQL first and deploys only if analysis succeeds. A separate CodeQL workflow scans pull requests to `master` and runs weekly; it does not deploy files.
+The `codeql-analysis` job scans the repository before deployment. `deploy-changed-files` starts only when that job succeeds. A separate CodeQL workflow also scans master pushes outside the file-deployment path, pull requests to `master`, and weekly.
 
-## CodeQL and notifications
+## CodeQL analysis
 
-Both workflows scan C#, JavaScript/TypeScript, and Python with CodeQL build mode `none`. Generated and vendored paths are excluded in `.github/codeql/codeql-config.yml`. Findings are uploaded to the repository's **Security** tab. CodeQL analyzes supported source languages and does not scan arbitrary data/config files as code.
+CodeQL analyzes C#, JavaScript/TypeScript, and Python in the checked-out repository and uploads findings to GitHub code scanning. Both workflows use build mode `none` and the exclusions in `.github/codeql/codeql-config.yml`. CodeQL analyzes supported source languages; it does not scan arbitrary configuration, data, or binary files as code. Enable GitHub Actions and Code security for the repository if required by its visibility or plan. No external scanner credentials are needed.
 
-Enable **Code security** for the repository under **Settings → Security** if GitHub requires it for this repository's visibility or plan. CodeQL requires GitHub Actions and consumes Actions minutes. No SonarQube credentials are needed.
+CodeQL is source-code analysis, not secret scanning. Enable GitHub secret scanning and push protection separately if you also want leaked-credential detection. For leaked secrets, scan the relevant Git history because a deleted secret can remain in history, and rotate any exposed credential immediately.
 
-For email notifications, watch the repository with **Security alerts** enabled (or **All Activity**) and enable email delivery for watched repositories in [GitHub notification settings](https://github.com/settings/notifications). GitHub controls notification eligibility, recipients, and delivery preferences; this workflow cannot send arbitrary email addresses directly. Assigning a code scanning alert to a repository user also notifies that user.
-
-Enable GitHub secret scanning separately if you also want leaked credential detection; CodeQL is source code analysis.
 ## Behavior
 
 `.github/scripts/opcenter_file_deploy.py` compares the push `before` and `after` SHAs using a NUL-delimited, rename-aware Git diff. It processes only added, modified, and type-changed paths under `opcenter-files/`. A rename deploys its destination while the old Azure path is left alone. Deleted paths are ignored. Filenames containing spaces are kept as NUL-delimited arguments and passed to subprocesses without shell parsing. Initial pushes (zero/missing `before` SHA) consider tracked files at the pushed commit; existing Azure files are still backed up before replacement.
@@ -36,7 +33,6 @@ Configure this repository secret:
 | Name | Value |
 |---|---|
 | `OPCENTER_FILES_AZURE_STORAGE_ACCOUNT_KEY` | Key for the file deployment storage account |
-
 
 These are new, separate settings. The workflow does not refer to the existing `AZURE_CREDENTIALS`, Windows credentials, or infrastructure variables. It also does not use AWS access keys. The Azure key is required because Azure Files REST/CLI file data operations do not generally accept Entra OIDC bearer tokens as a substitute for the storage shared key in this standalone runner flow; management-plane Contributor by itself does not grant share data access. Prefer a dedicated storage account/share with a dedicated key, restrict secret access to this repository and protected `master`, rotate the key, and keep it out of logs. If policy disallows shared keys, route deployment through a trusted Azure-hosted worker that uses a supported identity-based SMB/data-plane configuration.
 
@@ -84,7 +80,7 @@ The workflow deliberately uses no Azure service principal/OIDC credential and no
 
 Review the workflow, script, secret scopes, AWS role, and Azure access before merging. Do not test against production credentials. A safe integration test needs a disposable Azure file share and disposable S3 bucket/role; exercise a modified file, a new file, multiple directories, outside-path change, deletion, rename, multiple commits, names with spaces, denied S3 writes, and denied Azure writes. Local Git change selection can be checked by invoking the script's `changed` logic in a temporary Git repository; cloud calls require mocks or disposable infrastructure.
 
-The CodeQL workflows use GitHub's maintained `v4` major release. The existing infrastructure workflow's action references were not changed.
+The file deployment workflow pins `actions/checkout` and `aws-actions/configure-aws-credentials` to commit SHAs. The existing infrastructure workflow's action references were not changed.
 
 ## Restore
 
@@ -94,7 +90,7 @@ Use the recorded backup key from the workflow run (prefix, date, username, commi
 
 - Missing configuration: add the repository variables and the dedicated `OPCENTER_FILES_AZURE_STORAGE_ACCOUNT_KEY` secret.
 - AWS assume-role failure: verify the provider audience, exact repository/branch trust subject, and role ARN variable.
-- CodeQL failure: check that GitHub Actions and Code Security are enabled, inspect the CodeQL workflow run, and verify the language/build configuration.
+- CodeQL failure or missing alerts: check that GitHub Actions and Code security are enabled, inspect the CodeQL workflow run, and confirm the configured languages and exclusions.
 - S3 failure: verify the bucket region, prefix-scoped `PutObject`/`GetObject` rights, and bucket policy. Azure replacement is skipped for the affected existing file if backup did not verify.
 - Azure failure: verify share/account naming and key access; management-plane roles alone do not grant file data access.
 - Wrong changed path: check the push's `before` SHA availability and Git rename detection in the run logs/summary.
