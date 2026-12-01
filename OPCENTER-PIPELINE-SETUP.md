@@ -2,23 +2,17 @@
 
 This workflow is independent of `.github/workflows/deploy-helm-charts.yml`. It runs only for pushes to `master` whose changed paths match `opcenter-files/**`. Both workflows can start for such a push, because the existing infrastructure workflow accepts every push to `master`; they use separate permissions, auth configuration, environment values, and concurrency groups.
 
-The `sonar-analysis` job runs first and must succeed before `deploy-changed-files` can start (`needs: sonar-analysis`). SonarScanner waits up to 10 minutes for the SonarQube Cloud Quality Gate (`sonar.qualitygate.wait=true`); scanner errors, authentication errors, service failures, and a failed/timed-out Quality Gate fail the job. The deployment job has no `always()` condition and is explicitly conditional on a successful scan.
+For pushes that change `opcenter-files/**`, the deployment workflow runs CodeQL first and deploys only if analysis succeeds. A separate CodeQL workflow scans pull requests to `master` and runs weekly; it does not deploy files.
 
-## SonarQube Cloud setup
+## CodeQL and notifications
 
-1. Create/sign in to a SonarQube Cloud account at [sonarcloud.io](https://sonarcloud.io/) and authorize the `Gowthamdccpl/Azure-Deployments` GitHub organization/repository.
-2. Import/create the project from this repository. Choose the actual project key and organization key shown by SonarQube Cloud; neither is committed here.
-3. Create a SonarQube Cloud user token with analysis permission for this project. Add it as the GitHub Actions repository secret `SONAR_TOKEN`. Never add it to repository files or logs.
-4. Add repository variables `SONAR_ORGANIZATION` and `SONAR_PROJECT_KEY` with the exact values from SonarQube Cloud. Missing values fail the scan job and block deployment.
-5. Configure the project's Quality Gate in SonarQube Cloud. Review its conditions (new-code vulnerabilities, bugs, maintainability, security hotspots, and duplication) and apply/assign it to this project. The scanner's wait flag enforces the result in the workflow.
-6. View the analysis and Quality Gate in the project's SonarQube Cloud dashboard. The scanner action link is also available in the workflow logs.
+Both workflows scan C#, JavaScript/TypeScript, and Python with CodeQL build mode `none`. Generated and vendored paths are excluded in `.github/codeql/codeql-config.yml`. Findings are uploaded to the repository's **Security** tab. CodeQL analyzes supported source languages and does not scan arbitrary data/config files as code.
 
-`sonar-project.properties` restricts source analysis to `opcenter-files/`; Terraform, Helm, and workflow sources are outside the scan scope. No coverage paths are configured because this checkout has no corresponding coverage reports.
+Enable **Code security** for the repository under **Settings → Security** if GitHub requires it for this repository's visibility or plan. CodeQL requires GitHub Actions and consumes Actions minutes. No SonarQube credentials are needed.
 
-This checkout has no `opcenter-files/` directory, so its actual file types cannot be enumerated yet. The SonarScanner analyzes files for languages supported by the SonarQube Cloud analyzers enabled for the project (commonly JavaScript/TypeScript, HTML, XML, and C# with the .NET scanner/build context). Analysis is not uniform: plain CLI analysis may not provide full C# analysis for ASPX code-behind, PowerShell is not a standard first-party SonarQube Cloud language analyzer, and arbitrary vendor-specific configuration formats may be indexed only as text or ignored. The scanner reports recognized languages and unsupported/ignored files in its logs; review these after the first run and do not assume that every file was analyzed. For gaps, add purpose-specific checks such as PSScriptAnalyzer for PowerShell and format/schema validation for vendor XML/config files. No files are silently excluded by extension here; scanner support limitations are documented above.
+For email notifications, watch the repository with **Security alerts** enabled (or **All Activity**) and enable email delivery for watched repositories in [GitHub notification settings](https://github.com/settings/notifications). GitHub controls notification eligibility, recipients, and delivery preferences; this workflow cannot send arbitrary email addresses directly. Assigning a code scanning alert to a repository user also notifies that user.
 
-Gitleaks is not added as a duplicate scanner: the mandatory Sonar scan includes its available security analysis, while secret detection is best handled by GitHub secret scanning/push protection or a dedicated Gitleaks scan. For leaked secrets, scan the full relevant Git history (not only the latest changed-file snapshot), because a deleted secret can remain in history; keep findings masked and rotate any exposed credential immediately. This pipeline does not print scan tokens or file contents.
-
+Enable GitHub secret scanning separately if you also want leaked credential detection; CodeQL is source code analysis.
 ## Behavior
 
 `.github/scripts/opcenter_file_deploy.py` compares the push `before` and `after` SHAs using a NUL-delimited, rename-aware Git diff. It processes only added, modified, and type-changed paths under `opcenter-files/`. A rename deploys its destination while the old Azure path is left alone. Deleted paths are ignored. Filenames containing spaces are kept as NUL-delimited arguments and passed to subprocesses without shell parsing. Initial pushes (zero/missing `before` SHA) consider tracked files at the pushed commit; existing Azure files are still backed up before replacement.
@@ -27,7 +21,7 @@ For each file, the script checks Azure Files. Existing files are downloaded, wri
 
 ## Repository configuration
 
-Configure these repository variables (in addition to SonarQube values above):
+Configure these repository variables:
 
 | Name | Value |
 |---|---|
@@ -43,7 +37,6 @@ Configure this repository secret:
 |---|---|
 | `OPCENTER_FILES_AZURE_STORAGE_ACCOUNT_KEY` | Key for the file deployment storage account |
 
-SonarQube values: secret `SONAR_TOKEN`; variables `SONAR_ORGANIZATION` and `SONAR_PROJECT_KEY`.
 
 These are new, separate settings. The workflow does not refer to the existing `AZURE_CREDENTIALS`, Windows credentials, or infrastructure variables. It also does not use AWS access keys. The Azure key is required because Azure Files REST/CLI file data operations do not generally accept Entra OIDC bearer tokens as a substitute for the storage shared key in this standalone runner flow; management-plane Contributor by itself does not grant share data access. Prefer a dedicated storage account/share with a dedicated key, restrict secret access to this repository and protected `master`, rotate the key, and keep it out of logs. If policy disallows shared keys, route deployment through a trusted Azure-hosted worker that uses a supported identity-based SMB/data-plane configuration.
 
@@ -89,9 +82,9 @@ The workflow deliberately uses no Azure service principal/OIDC credential and no
 
 ## Testing and deployment
 
-Review the workflow, script, secret scopes, AWS role, and Azure access before merging. This repository checkout does not include `opcenter-files/`, so there is no representative sample tree here. Do not test against production credentials. A safe integration test needs a disposable Azure file share and disposable S3 bucket/role; exercise a modified file, a new file, multiple directories, outside-path change, deletion, rename, multiple commits, names with spaces, denied S3 writes, and denied Azure writes. Local Git change selection can be checked by invoking the script's `changed` logic in a temporary Git repository; cloud calls require mocks or disposable infrastructure.
+Review the workflow, script, secret scopes, AWS role, and Azure access before merging. Do not test against production credentials. A safe integration test needs a disposable Azure file share and disposable S3 bucket/role; exercise a modified file, a new file, multiple directories, outside-path change, deletion, rename, multiple commits, names with spaces, denied S3 writes, and denied Azure writes. Local Git change selection can be checked by invoking the script's `changed` logic in a temporary Git repository; cloud calls require mocks or disposable infrastructure.
 
-The action pins `actions/checkout`, `aws-actions/configure-aws-credentials`, and SonarSource's scan action to commit SHAs. The existing infrastructure workflow's action references were not changed.
+The CodeQL workflows use GitHub's maintained `v4` major release. The existing infrastructure workflow's action references were not changed.
 
 ## Restore
 
@@ -101,7 +94,7 @@ Use the recorded backup key from the workflow run (prefix, date, username, commi
 
 - Missing configuration: add the repository variables and the dedicated `OPCENTER_FILES_AZURE_STORAGE_ACCOUNT_KEY` secret.
 - AWS assume-role failure: verify the provider audience, exact repository/branch trust subject, and role ARN variable.
-- Sonar failure: verify `SONAR_TOKEN`, `SONAR_ORGANIZATION`, and `SONAR_PROJECT_KEY`, repository authorization, project analysis permissions, service status, and the configured Quality Gate. Deployment is blocked on every scan failure.
+- CodeQL failure: check that GitHub Actions and Code Security are enabled, inspect the CodeQL workflow run, and verify the language/build configuration.
 - S3 failure: verify the bucket region, prefix-scoped `PutObject`/`GetObject` rights, and bucket policy. Azure replacement is skipped for the affected existing file if backup did not verify.
 - Azure failure: verify share/account naming and key access; management-plane roles alone do not grant file data access.
 - Wrong changed path: check the push's `before` SHA availability and Git rename detection in the run logs/summary.
